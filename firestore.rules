@@ -85,9 +85,9 @@ service cloud.firestore {
 
     function isValidAthleteFinance(data) {
       return data.athleteId is string && data.athleteId.size() > 0 &&
-             data.devido is number &&
-             data.pago is number &&
-             data.pendente is number &&
+             (!('devido' in data) || data.devido is number) &&
+             (!('pago' in data) || data.pago is number) &&
+             (!('pendente' in data) || data.pendente is number) &&
              (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 200)) &&
              (!('confirmed' in data) || (data.confirmed is bool));
     }

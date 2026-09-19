@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import * as XLSX from 'xlsx';
 import { db } from '@/firebase';
 import { useAuth } from '@/hooks/use-auth';
 import { 
@@ -254,14 +255,109 @@ export default function AthleteFinancesPage() {
     }
 
     try {
+      const currentFin = finances[athleteId];
+      const devVal = currentFin?.devido ?? 80;
+      const pagVal = currentFin?.pago ?? 0;
+      const penVal = devVal - pagVal;
+
       await setDoc(doc(db, 'athleteFinances', athleteId), {
         athleteId,
+        devido: devVal,
+        pago: pagVal,
+        pendente: penVal,
+        observacoes: currentFin?.observacoes ?? '',
         confirmed: !currentState,
         updatedAt: serverTimestamp()
       }, { merge: true });
     } catch (error) {
       console.error("Erro ao alterar confirmação:", error);
       setStatusMessage({ type: 'error', text: 'Erro ao alterar o status de confirmação.' });
+      setTimeout(() => setStatusMessage(null), 3000);
+    }
+  };
+
+  const handleExportConfeccao = () => {
+    try {
+      if (activeAthletes.length === 0) {
+        setStatusMessage({ type: 'error', text: 'Nenhum atleta disponível para exportação.' });
+        setTimeout(() => setStatusMessage(null), 3000);
+        return;
+      }
+
+      // Map rows with exact required columns: Atleta, Número, Uniforme
+      const exportRows = activeAthletes.map((athlete) => {
+        const displayName = (athlete.nickname || athlete.name || '').trim();
+        const numberVal = athlete.number !== undefined && athlete.number !== null && athlete.number !== ''
+          ? athlete.number
+          : '-';
+        const uniformSize = (athlete.uniformSize || 'M').toUpperCase();
+
+        return {
+          'Atleta': displayName,
+          'Número': numberVal,
+          'Uniforme': uniformSize
+        };
+      });
+
+      // Create sheet with explicit column headers
+      const worksheet = XLSX.utils.json_to_sheet(exportRows, {
+        header: ['Atleta', 'Número', 'Uniforme']
+      });
+
+      // Calculate column widths so all data fits comfortably without truncation
+      const maxAtletaLen = Math.max(
+        'Atleta'.length,
+        ...exportRows.map(r => String(r['Atleta'] || '').length)
+      );
+      const maxNumLen = Math.max(
+        'Número'.length,
+        ...exportRows.map(r => String(r['Número'] || '').length)
+      );
+      const maxUniformLen = Math.max(
+        'Uniforme'.length,
+        ...exportRows.map(r => String(r['Uniforme'] || '').length)
+      );
+
+      worksheet['!cols'] = [
+        { wch: Math.max(maxAtletaLen + 4, 25) },
+        { wch: Math.max(maxNumLen + 4, 12) },
+        { wch: Math.max(maxUniformLen + 4, 14) }
+      ];
+
+      // Page setup for vertical (portrait) orientation in Excel with fit to width
+      worksheet['!pageSetup'] = {
+        orientation: 'portrait',
+        paperSize: 9, // A4
+        scale: 100,
+        fitToWidth: 1,
+        fitToHeight: 0
+      };
+
+      // Set print area / fit page properties
+      worksheet['!margins'] = {
+        left: 0.5,
+        right: 0.5,
+        top: 0.75,
+        bottom: 0.75,
+        header: 0.3,
+        footer: 0.3
+      };
+
+      // Create workbook and append sheet
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Confecção');
+
+      // Generate filename and trigger download
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const fileName = `confeccao_uniformes_${dateStr}.xlsx`;
+      XLSX.writeFile(workbook, fileName);
+
+      setStatusMessage({ type: 'success', text: `Planilha "${fileName}" exportada com sucesso!` });
+      setTimeout(() => setStatusMessage(null), 3500);
+    } catch (err) {
+      console.error('Erro ao exportar planilha de confecção:', err);
+      setStatusMessage({ type: 'error', text: 'Erro ao gerar a planilha Excel de confecção.' });
+      setTimeout(() => setStatusMessage(null), 3000);
     }
   };
 
@@ -354,7 +450,7 @@ export default function AthleteFinancesPage() {
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-3 w-full sm:w-auto">
             {isAdmin ? (
               <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-200 flex items-center gap-1">
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Modo Edição Administrador Ativo
@@ -364,6 +460,17 @@ export default function AthleteFinancesPage() {
                 <Lock className="h-3.5 w-3.5 text-gray-400" /> Visualização (Apenas Adm edita)
               </span>
             )}
+
+            <button
+              id="btn-export-confeccao"
+              type="button"
+              onClick={handleExportConfeccao}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs sm:text-sm rounded-xl shadow-xs transition-all cursor-pointer border border-emerald-700 hover:shadow-md"
+              title="Exportar planilha Excel para confecção dos uniformes"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span>Confecção</span>
+            </button>
           </div>
         </div>
 

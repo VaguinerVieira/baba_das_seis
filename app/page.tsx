@@ -112,6 +112,8 @@ export default function Dashboard() {
   const [baseDate] = useState<Date>(() => previousSunday(new Date()));
   const [selectedAthletePhoto, setSelectedAthletePhoto] = useState<{ src: string; nickname: string; name: string } | null>(null);
   const carouselRef = useRef<HTMLDivElement>(null);
+  const [athleteGroupModal, setAthleteGroupModal] = useState<'ativos' | 'inativos' | 'afastados' | null>(null);
+  const [groupModalSearch, setGroupModalSearch] = useState('');
 
   useEffect(() => {
     const photosList = athletes.filter(a => a.photoUrl && a.photoUrl.trim() !== '');
@@ -290,6 +292,58 @@ export default function Dashboard() {
       return { ...athlete, paidCount, paidRange };
     })
     .sort((a, b) => (a.nickname || a.name).localeCompare(b.nickname || b.name));
+
+  const totalInGroup = useMemo(() => {
+    if (!athleteGroupModal) return 0;
+    if (athleteGroupModal === 'ativos') return athletes.filter(a => a.status !== 'Afastado' && a.status !== 'Inativo').length;
+    if (athleteGroupModal === 'inativos') return athletes.filter(a => a.status === 'Inativo').length;
+    if (athleteGroupModal === 'afastados') return athletes.filter(a => a.status === 'Afastado').length;
+    return 0;
+  }, [athletes, athleteGroupModal]);
+
+  const groupAthletes = useMemo(() => {
+    if (!athleteGroupModal) return [];
+    let list: any[] = [];
+    if (athleteGroupModal === 'ativos') {
+      list = athletes.filter(a => a.status !== 'Afastado' && a.status !== 'Inativo');
+    } else if (athleteGroupModal === 'inativos') {
+      list = athletes.filter(a => a.status === 'Inativo');
+    } else if (athleteGroupModal === 'afastados') {
+      list = athletes.filter(a => a.status === 'Afastado');
+    }
+
+    if (groupModalSearch.trim()) {
+      const q = groupModalSearch.toLowerCase();
+      list = list.filter(a => 
+        (a.nickname || '').toLowerCase().includes(q) ||
+        (a.name || '').toLowerCase().includes(q)
+      );
+    }
+
+    return list.sort((a, b) => {
+      const nameA = (a.nickname || a.name || '').trim();
+      const nameB = (b.nickname || b.name || '').trim();
+      return nameA.localeCompare(nameB, 'pt-BR', { sensitivity: 'base' });
+    });
+  }, [athletes, athleteGroupModal, groupModalSearch]);
+
+  const groupConfig = {
+    ativos: {
+      title: 'Atletas Ativos',
+      tagColor: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      description: 'Atletas em atividade regular no Baba das Seis'
+    },
+    inativos: {
+      title: 'Atletas Inativos',
+      tagColor: 'bg-red-50 text-red-700 border-red-200',
+      description: 'Atletas com cadastro inativo'
+    },
+    afastados: {
+      title: 'Atletas Afastados',
+      tagColor: 'bg-amber-50 text-amber-800 border-amber-200',
+      description: 'Atletas temporariamente afastados'
+    }
+  };
 
   const handleDeleteTransaction = async (id: string) => {
     if (!isAdmin) return;
@@ -579,41 +633,80 @@ export default function Dashboard() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 {/* Ativos */}
-                <div className="flex items-center justify-between p-3.5 bg-white rounded-xl shadow-sm border border-amber-300/50">
+                <button
+                  type="button"
+                  id="btn-group-ativos"
+                  onClick={() => {
+                    setAthleteGroupModal('ativos');
+                    setGroupModalSearch('');
+                  }}
+                  className="flex items-center justify-between p-3.5 bg-white hover:bg-emerald-50/60 active:scale-95 rounded-xl shadow-xs border border-amber-300/50 hover:border-emerald-400 transition-all duration-150 cursor-pointer text-left group"
+                  title="Clique para ver a lista de atletas ativos"
+                >
                   <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span className="text-sm font-semibold text-gray-600">Ativos</span>
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse group-hover:scale-125 transition-transform" />
+                    <span className="text-sm font-semibold text-gray-700 group-hover:text-emerald-700 transition-colors">Ativos</span>
                   </div>
-                  <span className="text-lg font-black text-gray-800">
-                    {athletes.filter(a => a.status !== 'Afastado' && a.status !== 'Inativo').length}
-                  </span>
-                </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-lg font-black text-gray-800 group-hover:text-emerald-700 transition-colors">
+                      {athletes.filter(a => a.status !== 'Afastado' && a.status !== 'Inativo').length}
+                    </span>
+                    <ArrowRight className="h-3.5 w-3.5 text-gray-300 group-hover:text-emerald-600 transition-colors" />
+                  </div>
+                </button>
 
                 {/* Inativo */}
-                <div className="flex items-center justify-between p-3.5 bg-white rounded-xl shadow-sm border border-amber-300/50">
+                <button
+                  type="button"
+                  id="btn-group-inativos"
+                  onClick={() => {
+                    setAthleteGroupModal('inativos');
+                    setGroupModalSearch('');
+                  }}
+                  className="flex items-center justify-between p-3.5 bg-white hover:bg-red-50/60 active:scale-95 rounded-xl shadow-xs border border-amber-300/50 hover:border-red-400 transition-all duration-150 cursor-pointer text-left group"
+                  title="Clique para ver a lista de atletas inativos"
+                >
                   <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-red-400" />
-                    <span className="text-sm font-semibold text-gray-600">Inativo</span>
+                    <span className="w-2.5 h-2.5 rounded-full bg-red-400 group-hover:scale-125 transition-transform" />
+                    <span className="text-sm font-semibold text-gray-700 group-hover:text-red-700 transition-colors">Inativo</span>
                   </div>
-                  <span className="text-lg font-black text-gray-800">
-                    {athletes.filter(a => a.status === 'Inativo').length}
-                  </span>
-                </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-lg font-black text-gray-800 group-hover:text-red-700 transition-colors">
+                      {athletes.filter(a => a.status === 'Inativo').length}
+                    </span>
+                    <ArrowRight className="h-3.5 w-3.5 text-gray-300 group-hover:text-red-600 transition-colors" />
+                  </div>
+                </button>
 
                 {/* Afastado */}
-                <div className="flex items-center justify-between p-3.5 bg-white rounded-xl shadow-sm border border-amber-300/50">
+                <button
+                  type="button"
+                  id="btn-group-afastados"
+                  onClick={() => {
+                    setAthleteGroupModal('afastados');
+                    setGroupModalSearch('');
+                  }}
+                  className="flex items-center justify-between p-3.5 bg-white hover:bg-amber-50 active:scale-95 rounded-xl shadow-xs border border-amber-300/50 hover:border-amber-400 transition-all duration-150 cursor-pointer text-left group"
+                  title="Clique para ver a lista de atletas afastados"
+                >
                   <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-                    <span className="text-sm font-semibold text-gray-600">Afastado</span>
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 group-hover:scale-125 transition-transform" />
+                    <span className="text-sm font-semibold text-gray-700 group-hover:text-amber-800 transition-colors">Afastado</span>
                   </div>
-                  <span className="text-lg font-black text-gray-800">
-                    {athletes.filter(a => a.status === 'Afastado').length}
-                  </span>
-                </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-lg font-black text-gray-800 group-hover:text-amber-800 transition-colors">
+                      {athletes.filter(a => a.status === 'Afastado').length}
+                    </span>
+                    <ArrowRight className="h-3.5 w-3.5 text-gray-300 group-hover:text-amber-700 transition-colors" />
+                  </div>
+                </button>
               </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-amber-300 text-right">
+            <div className="mt-4 pt-3 border-t border-amber-300 flex items-center justify-between text-right">
+              <span className="text-[10px] font-medium text-amber-900/70">
+                Toque no grupo para ver a lista
+              </span>
               <span className="text-[10px] font-bold text-amber-800 uppercase">
                 Total: {athletes.length} cadastrados
               </span>
@@ -1330,6 +1423,126 @@ export default function Dashboard() {
               {selectedAthletePhoto.nickname && selectedAthletePhoto.nickname !== selectedAthletePhoto.name && (
                 <p className="text-xs text-gray-400 font-bold uppercase tracking-wider mt-1">{selectedAthletePhoto.name}</p>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Athlete Group List Modal (Popup dos Atletas por Grupo) */}
+      {athleteGroupModal && (
+        <div 
+          onClick={() => setAthleteGroupModal(null)}
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-[100] p-4 animate-in fade-in duration-200"
+          id="modal-athlete-group"
+        >
+          <div 
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-gray-200 overflow-hidden flex flex-col max-h-[85vh] animate-in zoom-in-95 duration-200"
+          >
+            {/* Modal Header */}
+            <div className="p-5 border-b border-gray-100 flex items-center justify-between bg-gray-50/70">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-[#002874] text-[#ffba00] rounded-xl shadow-xs">
+                  <Users className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-lg font-black text-gray-900">
+                      {groupConfig[athleteGroupModal].title}
+                    </h3>
+                    <span className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full border ${groupConfig[athleteGroupModal].tagColor}`}>
+                      {totalInGroup}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <button 
+                type="button"
+                onClick={() => setAthleteGroupModal(null)}
+                className="text-gray-400 hover:text-gray-700 p-2 rounded-xl hover:bg-gray-200/60 transition-colors cursor-pointer"
+                title="Fechar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Quick Search */}
+            {totalInGroup > 5 && (
+              <div className="p-3 border-b border-gray-100 bg-white">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                  <input 
+                    type="text"
+                    value={groupModalSearch}
+                    onChange={(e) => setGroupModalSearch(e.target.value)}
+                    placeholder="Filtrar por nome..."
+                    className="w-full pl-9 pr-8 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-[#0069d3] focus:bg-white outline-none transition-all"
+                  />
+                  {groupModalSearch && (
+                    <button 
+                      type="button"
+                      onClick={() => setGroupModalSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-1"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Athlete Names List */}
+            <div className="p-4 overflow-y-auto max-h-[60vh] space-y-1.5 divide-y divide-gray-50">
+              {groupAthletes.length > 0 ? (
+                groupAthletes.map((athlete: any, idx: number) => {
+                  const athleteDisplayName = (athlete.nickname || athlete.name || 'Sem nome').trim();
+                  const athleteFullName = athlete.name && athlete.name.trim();
+                  const hasFullName = athlete.nickname && athleteFullName && athlete.nickname !== athleteFullName;
+
+                  return (
+                    <div 
+                      key={athlete.id || idx}
+                      className="flex items-center gap-3 py-2 px-2.5 rounded-xl hover:bg-gray-50 transition-colors"
+                    >
+                      <span className="flex-shrink-0 w-6 h-6 rounded-full bg-gray-100 text-gray-500 font-bold text-xs flex items-center justify-center">
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-gray-800 text-sm sm:text-base truncate">
+                          {athleteDisplayName}
+                        </p>
+                        {hasFullName && (
+                          <p className="text-xs text-gray-400 truncate">
+                            {athleteFullName}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="text-center py-8 text-gray-400">
+                  <User className="h-8 w-8 mx-auto mb-2 opacity-40" />
+                  <p className="text-xs sm:text-sm">
+                    {groupModalSearch ? 'Nenhum atleta encontrado.' : 'Nenhum atleta neste grupo.'}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-3.5 bg-gray-50 border-t border-gray-100 flex items-center justify-between">
+              <span className="text-xs text-gray-400 font-medium">
+                {groupAthletes.length} {groupAthletes.length === 1 ? 'atleta' : 'atletas'}
+              </span>
+              <button 
+                type="button"
+                onClick={() => setAthleteGroupModal(null)}
+                className="px-4 py-1.5 bg-[#002874] hover:bg-[#002874]/90 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95"
+              >
+                Fechar
+              </button>
             </div>
           </div>
         </div>
