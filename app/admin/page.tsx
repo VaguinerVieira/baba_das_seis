@@ -261,6 +261,73 @@ export default function AdminPage() {
     };
   }, [user]);
 
+  // Unified, deduplicated categories for transaction creation / editing
+  const transactionCategoryOptions = useMemo(() => {
+    const currentType = formData.type || 'income';
+    const seen = new Set<string>();
+    const options: string[] = [];
+
+    // Add from Firestore categories
+    categories
+      .filter(c => (c.type || 'expense') === currentType)
+      .forEach(c => {
+        const trimmed = (c.name || '').trim();
+        const norm = trimmed.toLowerCase();
+        if (trimmed && !seen.has(norm)) {
+          seen.add(norm);
+          options.push(trimmed);
+        }
+      });
+
+    // Fallbacks / common defaults if not present
+    const defaults = currentType === 'income'
+      ? ['Mensalidade', 'Patrocínio', 'Doação', 'Outros']
+      : ['Material Esportivo', 'Resenha', 'Campo', 'Arbitragem', 'Outros'];
+
+    defaults.forEach(def => {
+      const norm = def.toLowerCase();
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        options.push(def);
+      }
+    });
+
+    return options;
+  }, [categories, formData.type]);
+
+  // Auto-deduplicate and unify duplicate categories in Firestore (e.g., duplicate "Material Esportivo")
+  useEffect(() => {
+    if (!isAdmin || categories.length === 0) return;
+
+    const deduplicateCategories = async () => {
+      const seen = new Map<string, string>(); // normKey -> primaryDocId
+      const duplicatesToDelete: string[] = [];
+
+      for (const cat of categories) {
+        if (!cat.name) continue;
+        const normKey = `${(cat.type || 'expense').toLowerCase()}:${cat.name.trim().toLowerCase()}`;
+        if (seen.has(normKey)) {
+          duplicatesToDelete.push(cat.id);
+        } else {
+          seen.set(normKey, cat.id);
+        }
+      }
+
+      if (duplicatesToDelete.length > 0) {
+        console.log(`[Categorias] Unificando ${duplicatesToDelete.length} categoria(s) duplicada(s) no Firestore...`);
+        for (const dupId of duplicatesToDelete) {
+          try {
+            await deleteDoc(doc(db, 'categories', dupId));
+          } catch (err) {
+            console.error('Erro ao deletar categoria duplicada:', dupId, err);
+          }
+        }
+      }
+    };
+
+    deduplicateCategories();
+  }, [isAdmin, categories]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -273,6 +340,21 @@ export default function AdminPage() {
         );
         if (isDuplicate) {
           alert(`O número ${formData.number} já está em uso por outro atleta!`);
+          return;
+        }
+      }
+
+      // Duplicate category check to prevent duplicate "Material Esportivo" or others
+      if (activeTab === 'categories') {
+        const catName = (formData.name || '').trim();
+        const norm = catName.toLowerCase();
+        const isDuplicate = categories.some(c => 
+          c.id !== editingItem?.id && 
+          (c.name || '').trim().toLowerCase() === norm && 
+          (c.type || 'expense') === (formData.type || 'income')
+        );
+        if (isDuplicate) {
+          alert(`A categoria "${catName}" já está cadastrada!`);
           return;
         }
       }
@@ -1230,12 +1312,10 @@ export default function AdminPage() {
                         onChange={e => setFormData({...formData, category: e.target.value})}
                         className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-cyan-500 focus:border-transparent outline-none transition-all"
                       >
-                        {categories.filter(c => c.type === formData.type).map(c => (
-                          <option key={c.id} value={c.name}>{c.name}</option>
+                        <option value="">Selecione uma categoria</option>
+                        {transactionCategoryOptions.map(catName => (
+                          <option key={catName} value={catName}>{catName}</option>
                         ))}
-                        <option value="mensalidade">Mensalidade</option>
-                        <option value="Material Esportivo">Material Esportivo</option>
-                        <option value="Resenha">Resenha</option>
                       </select>
                     </div>
                   </div>

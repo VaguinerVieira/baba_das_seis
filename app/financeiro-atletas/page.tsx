@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import * as XLSX from 'xlsx';
@@ -33,6 +33,15 @@ import {
   ArrowUpDown
 } from 'lucide-react';
 import { normalizeGoogleDriveUrl } from '@/lib/utils';
+
+const DEFAULT_DEVIDO = 105;
+
+const getDevidoValue = (fin?: AthleteFinance): number => {
+  if (!fin || fin.devido === undefined || fin.devido === null || fin.devido === 80) {
+    return DEFAULT_DEVIDO;
+  }
+  return fin.devido;
+};
 
 interface Athlete {
   id: string;
@@ -67,7 +76,7 @@ export default function AthleteFinancesPage() {
     devido: string;
     pago: string;
     observacoes: string;
-  }>({ devido: '80', pago: '0', observacoes: '' });
+  }>({ devido: String(DEFAULT_DEVIDO), pago: '0', observacoes: '' });
   
   // Status message state
   const [statusMessage, setStatusMessage] = useState<{
@@ -87,6 +96,31 @@ export default function AthleteFinancesPage() {
       setSortOrder('asc');
     }
   };
+
+  // Auto-sync existing records with old value (80) to the new due value (105) when admin is logged in
+  const migratedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isAdmin || loading) return;
+
+    Object.entries(finances).forEach(async ([id, fin]) => {
+      if (fin.devido === 80 && !migratedRef.current.has(id)) {
+        migratedRef.current.add(id);
+        try {
+          const newDev = DEFAULT_DEVIDO;
+          const newPen = newDev - (fin.pago || 0);
+          await setDoc(doc(db, 'athleteFinances', id), {
+            athleteId: id,
+            devido: newDev,
+            pendente: newPen,
+            updatedAt: serverTimestamp()
+          }, { merge: true });
+        } catch (err) {
+          console.error(`Erro ao atualizar valor devido para 105 no atleta ${id}:`, err);
+          migratedRef.current.delete(id);
+        }
+      }
+    });
+  }, [isAdmin, loading, finances]);
 
   useEffect(() => {
     // 1. Fetch athletes
@@ -162,12 +196,12 @@ export default function AthleteFinancesPage() {
         valA = finA ? (finA.pago || 0) : 0;
         valB = finB ? (finB.pago || 0) : 0;
       } else if (sortField === 'pendente') {
-        const finA = finances[a.id] || { devido: 80, pago: 0 };
-        const finB = finances[b.id] || { devido: 80, pago: 0 };
-        const devA = finA.devido !== undefined && finA.devido !== null ? finA.devido : 80;
-        const devB = finB.devido !== undefined && finB.devido !== null ? finB.devido : 80;
-        valA = devA - (finA.pago || 0);
-        valB = devB - (finB.pago || 0);
+        const finA = finances[a.id];
+        const finB = finances[b.id];
+        const devA = getDevidoValue(finA);
+        const devB = getDevidoValue(finB);
+        valA = devA - (finA?.pago || 0);
+        valB = devB - (finB?.pago || 0);
       }
 
       if (valA < valB) return sortOrder === 'asc' ? -1 : 1;
@@ -189,7 +223,7 @@ export default function AthleteFinancesPage() {
     // Sum values for athletes who are active (filtered list)
     athletes.filter(a => a.status !== 'Afastado' && a.status !== 'Inativo').forEach(a => {
       const fin = finances[a.id];
-      const devVal = (fin && fin.devido !== undefined && fin.devido !== null) ? fin.devido : 80;
+      const devVal = getDevidoValue(fin);
       const pagVal = fin ? (fin.pago || 0) : 0;
       const penVal = devVal - pagVal;
       dev += devVal;
@@ -210,7 +244,7 @@ export default function AthleteFinancesPage() {
   const handleStartEdit = (athleteId: string, currentFinance?: AthleteFinance) => {
     setEditingId(athleteId);
     setEditForm({
-      devido: String(currentFinance?.devido ?? 80),
+      devido: String(getDevidoValue(currentFinance)),
       pago: String(currentFinance?.pago ?? 0),
       observacoes: currentFinance?.observacoes ?? '',
     });
@@ -256,7 +290,7 @@ export default function AthleteFinancesPage() {
 
     try {
       const currentFin = finances[athleteId];
-      const devVal = currentFin?.devido ?? 80;
+      const devVal = getDevidoValue(currentFin);
       const pagVal = currentFin?.pago ?? 0;
       const penVal = devVal - pagVal;
 
@@ -551,8 +585,8 @@ export default function AthleteFinancesPage() {
               <tbody className="divide-y divide-gray-100">
                 {activeAthletes.length > 0 ? (
                   activeAthletes.map((athlete) => {
-                    const fin = finances[athlete.id] || { devido: 80, pago: 0, pendente: 0 };
-                    const devidoValue = fin.devido !== undefined && fin.devido !== null ? fin.devido : 80;
+                    const fin = finances[athlete.id];
+                    const devidoValue = getDevidoValue(fin);
                     const pagoValue = fin ? (fin.pago || 0) : 0;
                     const pendenteValue = devidoValue - pagoValue;
                     const isEditing = editingId === athlete.id;
