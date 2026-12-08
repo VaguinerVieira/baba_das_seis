@@ -31,11 +31,17 @@ import {
   PieChart as PieChartIcon,
   UserPlus,
   FileSpreadsheet,
-  Shirt
+  Shirt,
+  ChevronDown,
+  ChevronRight,
+  Tag,
+  Download
 } from 'lucide-react';
 import { format, startOfWeek, endOfWeek, addWeeks, previousSunday } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { logout } from '@/firebase';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { 
   PieChart, 
   Pie, 
@@ -114,6 +120,10 @@ export default function Dashboard() {
   const carouselRef = useRef<HTMLDivElement>(null);
   const [athleteGroupModal, setAthleteGroupModal] = useState<'ativos' | 'inativos' | 'afastados' | null>(null);
   const [groupModalSearch, setGroupModalSearch] = useState('');
+  const [financialModalType, setFinancialModalType] = useState<'income' | 'expense' | null>(null);
+  const [financialModalSearch, setFinancialModalSearch] = useState('');
+  const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
+  const [expandedAthletes, setExpandedAthletes] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const photosList = athletes.filter(a => a.photoUrl && a.photoUrl.trim() !== '');
@@ -345,6 +355,202 @@ export default function Dashboard() {
     }
   };
 
+  type FinancialAthleteGroup = {
+    athleteKey: string;
+    displayName: string;
+    fullName?: string;
+    photoUrl?: string;
+    total: number;
+    months: number[];
+    items: any[];
+  };
+
+  const financialModalData = useMemo(() => {
+    if (!financialModalType) {
+      return {
+        categories: [] as Array<{
+          key: string;
+          name: string;
+          total: number;
+          percentage: number;
+          items: any[];
+          athleteGroups: FinancialAthleteGroup[] | null;
+        }>,
+        filteredTotal: 0,
+        overallTotal: 0,
+        filteredCount: 0,
+        overallCount: 0,
+      };
+    }
+
+    const typeTransactions = transactions.filter((t) => t.type === financialModalType);
+    const overallTotal = typeTransactions.reduce((acc, t) => acc + (t.amount || 0), 0);
+    const overallCount = typeTransactions.length;
+    const term = financialModalSearch.trim().toLowerCase();
+    const fullMonths = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+
+    const getRawCategory = (t: any) => {
+      if (financialModalType === 'income') {
+        return (t.category || (t.isMonthlyFee ? 'Mensalidade' : 'Outras Entradas')).trim();
+      }
+      return (t.category || 'Outras Saídas').trim();
+    };
+
+    const filteredTransactions = term
+      ? typeTransactions.filter((t) => {
+          const desc = (t.description || '').toLowerCase();
+          const cat = getRawCategory(t).toLowerCase();
+
+          let dateStr = '';
+          if (t.date) {
+            try {
+              dateStr = format(new Date(t.date + 'T12:00:00'), 'dd/MM/yyyy');
+            } catch {
+              dateStr = String(t.date);
+            }
+          }
+
+          let athleteMatch = false;
+          let refMonthMatch = false;
+
+          if (t.athleteId) {
+            const athlete = athletes.find((a) => a.id === t.athleteId);
+            if (athlete) {
+              athleteMatch =
+                (athlete.name || '').toLowerCase().includes(term) ||
+                (athlete.nickname || '').toLowerCase().includes(term);
+            }
+          }
+
+          if (t.referenceMonth) {
+            const monthIdx = parseInt(t.referenceMonth, 10) - 1;
+            if (monthIdx >= 0 && monthIdx < 12) {
+              refMonthMatch =
+                monthAbbr[monthIdx].toLowerCase().includes(term) ||
+                fullMonths[monthIdx].includes(term);
+            }
+          }
+
+          return (
+            desc.includes(term) ||
+            cat.includes(term) ||
+            dateStr.includes(term) ||
+            athleteMatch ||
+            refMonthMatch
+          );
+        })
+      : typeTransactions;
+
+    const categoryMap = new Map<
+      string,
+      { key: string; name: string; total: number; items: any[] }
+    >();
+
+    filteredTransactions.forEach((t) => {
+      const rawCat = getRawCategory(t);
+      const key = rawCat.toLowerCase();
+      const formattedFallback = rawCat.charAt(0).toUpperCase() + rawCat.slice(1);
+      const hasCustomCasing = rawCat !== rawCat.toLowerCase();
+
+      const existing = categoryMap.get(key);
+      if (existing) {
+        if (hasCustomCasing && existing.name === existing.name.charAt(0).toUpperCase() + existing.name.slice(1).toLowerCase()) {
+          existing.name = rawCat;
+        }
+        existing.total += t.amount || 0;
+        existing.items.push(t);
+      } else {
+        categoryMap.set(key, {
+          key,
+          name: hasCustomCasing ? rawCat : formattedFallback,
+          total: t.amount || 0,
+          items: [t],
+        });
+      }
+    });
+
+    const filteredTotal = filteredTransactions.reduce((acc, t) => acc + (t.amount || 0), 0);
+    const baseTotalForPct = term ? filteredTotal : overallTotal;
+
+    const categories = Array.from(categoryMap.values())
+      .map((cat) => {
+        const isMonthlyCategory =
+          financialModalType === 'income' &&
+          (cat.key === 'mensalidade' ||
+            cat.key === 'mensalidades' ||
+            cat.items.some((item) => item.isMonthlyFee));
+
+        let athleteGroups: FinancialAthleteGroup[] | null = null;
+
+        if (isMonthlyCategory) {
+          const athleteMap = new Map<string, FinancialAthleteGroup>();
+
+          cat.items.forEach((t) => {
+            const athlete = t.athleteId ? athletes.find((a) => a.id === t.athleteId) : null;
+            const athleteKey = t.athleteId || '__sem_atleta__';
+            const displayName = athlete
+              ? (athlete.nickname || athlete.name || 'Atleta').trim()
+              : t.athleteId
+                ? 'Atleta não encontrado'
+                : 'Sem atleta vinculado';
+            const fullName =
+              athlete && athlete.nickname && athlete.name && athlete.nickname.trim() !== athlete.name.trim()
+                ? athlete.name.trim()
+                : undefined;
+
+            const existingGroup = athleteMap.get(athleteKey);
+            const parsedMonth = t.referenceMonth ? parseInt(t.referenceMonth, 10) : NaN;
+            const validMonth = !isNaN(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12 ? parsedMonth : null;
+
+            if (existingGroup) {
+              existingGroup.total += t.amount || 0;
+              if (validMonth && !existingGroup.months.includes(validMonth)) {
+                existingGroup.months.push(validMonth);
+              }
+              existingGroup.items.push(t);
+            } else {
+              athleteMap.set(athleteKey, {
+                athleteKey,
+                displayName,
+                fullName,
+                photoUrl: athlete?.photoUrl || undefined,
+                total: t.amount || 0,
+                months: validMonth ? [validMonth] : [],
+                items: [t],
+              });
+            }
+          });
+
+          athleteGroups = Array.from(athleteMap.values())
+            .map((group) => ({
+              ...group,
+              months: [...group.months].sort((a, b) => a - b),
+              items: [...group.items].sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+            }))
+            .sort((a, b) => {
+              if (a.athleteKey === '__sem_atleta__') return 1;
+              if (b.athleteKey === '__sem_atleta__') return -1;
+              return a.displayName.localeCompare(b.displayName, 'pt-BR', { sensitivity: 'base' });
+            });
+        }
+
+        return {
+          ...cat,
+          percentage: baseTotalForPct > 0 ? (cat.total / baseTotalForPct) * 100 : 0,
+          athleteGroups,
+        };
+      })
+      .sort((a, b) => b.total - a.total);
+
+    return {
+      categories,
+      filteredTotal,
+      overallTotal,
+      filteredCount: filteredTransactions.length,
+      overallCount,
+    };
+  }, [financialModalType, transactions, financialModalSearch, athletes]);
+
   const handleDeleteTransaction = async (id: string) => {
     if (!isAdmin) return;
     if (!window.confirm('Tem certeza que deseja excluir esta transação?')) return;
@@ -363,6 +569,223 @@ export default function Dashboard() {
     } catch (error) {
       console.error('Error deleting athlete:', error);
     }
+  };
+
+  const handleDownloadFinancialReport = () => {
+    const docPdf = new jsPDF();
+    const nowStr = format(new Date(), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR });
+    const fileDateStr = format(new Date(), 'yyyy-MM-dd');
+
+    // Header Banner
+    docPdf.setFillColor(0, 40, 116); // #002874
+    docPdf.rect(0, 0, 210, 26, 'F');
+    docPdf.setTextColor(255, 255, 255);
+    docPdf.setFontSize(16);
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.text('BABA DAS SEIS - RELATÓRIO FINANCEIRO', 14, 14);
+    docPdf.setFontSize(9.5);
+    docPdf.setFont('helvetica', 'normal');
+    docPdf.text(`Resumo Geral, Categorias e Mensalidades por Atleta  •  Emitido em ${nowStr}`, 14, 21);
+
+    // Resumo Geral
+    docPdf.setTextColor(15, 23, 42);
+    docPdf.setFontSize(11);
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.text('RESUMO FINANCEIRO', 14, 35);
+
+    autoTable(docPdf, {
+      startY: 38,
+      head: [['Saldo Atual', 'Situação', 'Total de Entradas', 'Total de Saídas']],
+      body: [[
+        `R$ ${balance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+        balance >= 0 ? 'Superávit' : 'Déficit',
+        `R$ ${totalIncome.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+        `R$ ${totalExpense.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+      ]],
+      theme: 'grid',
+      headStyles: { fillColor: [0, 40, 116], textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center' },
+      styles: { fontSize: 10, halign: 'center', fontStyle: 'bold', cellPadding: 3 },
+      didParseCell: (data) => {
+        if (data.section === 'body') {
+          if (data.column.index === 0 || data.column.index === 1) {
+            data.cell.styles.textColor = balance >= 0 ? [5, 150, 105] : [220, 38, 38];
+          } else if (data.column.index === 2) {
+            data.cell.styles.textColor = [0, 105, 211];
+          } else if (data.column.index === 3) {
+            data.cell.styles.textColor = [220, 38, 38];
+          }
+        }
+      }
+    });
+
+    // Helper for grouping categories cleanly
+    const groupByCat = (type: 'income' | 'expense') => {
+      const map = new Map<string, { name: string; count: number; total: number }>();
+      transactions
+        .filter((t) => t.type === type)
+        .forEach((t) => {
+          const raw = (
+            t.category ||
+            (type === 'income' ? (t.isMonthlyFee ? 'Mensalidade' : 'Outras Entradas') : 'Outras Saídas')
+          ).trim();
+          const key = raw.toLowerCase();
+          const formattedFallback = raw.charAt(0).toUpperCase() + raw.slice(1);
+          const hasCustomCasing = raw !== raw.toLowerCase();
+          const existing = map.get(key);
+          if (existing) {
+            existing.count += 1;
+            existing.total += t.amount || 0;
+          } else {
+            map.set(key, {
+              name: hasCustomCasing ? raw : formattedFallback,
+              count: 1,
+              total: t.amount || 0,
+            });
+          }
+        });
+      return Array.from(map.values()).sort((a, b) => b.total - a.total);
+    };
+
+    const incomeCats = groupByCat('income');
+    const expenseCats = groupByCat('expense');
+
+    let nextY = ((docPdf as any).lastAutoTable?.finalY || 58) + 8;
+
+    // Entradas por Categoria
+    docPdf.setTextColor(0, 40, 116);
+    docPdf.setFontSize(11);
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.text('ENTRADAS POR CATEGORIA', 14, nextY);
+
+    autoTable(docPdf, {
+      startY: nextY + 3,
+      head: [['Categoria', 'Qtd.', '% do Total', 'Valor Total']],
+      body: incomeCats.length > 0
+        ? incomeCats.map((c) => [
+            c.name,
+            String(c.count),
+            `${totalIncome > 0 ? ((c.total / totalIncome) * 100).toFixed(1) : '0.0'}%`,
+            `R$ ${c.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+          ])
+        : [['Nenhuma entrada registrada', '-', '-', 'R$ 0,00']],
+      theme: 'grid',
+      headStyles: { fillColor: [0, 105, 211], textColor: [255, 255, 255], fontStyle: 'bold' },
+      styles: { fontSize: 9, cellPadding: 2.5 },
+      columnStyles: {
+        1: { halign: 'center', cellWidth: 20 },
+        2: { halign: 'center', cellWidth: 28 },
+        3: { halign: 'right', fontStyle: 'bold', cellWidth: 40 },
+      },
+    });
+
+    // Mensalidades por Atleta
+    const monthlyTx = transactions.filter(
+      (t) =>
+        t.type === 'income' &&
+        (t.isMonthlyFee || (t.category || '').trim().toLowerCase().startsWith('mensalidade'))
+    );
+
+    if (monthlyTx.length > 0) {
+      const athleteMap = new Map<string, { name: string; months: number[]; count: number; total: number }>();
+      monthlyTx.forEach((t) => {
+        const athlete = t.athleteId ? athletes.find((a) => a.id === t.athleteId) : null;
+        const key = t.athleteId || '__sem_atleta__';
+        const displayName = athlete
+          ? (athlete.nickname || athlete.name || 'Atleta').trim()
+          : t.athleteId
+            ? 'Atleta não encontrado'
+            : 'Sem atleta vinculado';
+        const parsedMonth = t.referenceMonth ? parseInt(t.referenceMonth, 10) : NaN;
+        const validMonth = !isNaN(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12 ? parsedMonth : null;
+
+        const existing = athleteMap.get(key);
+        if (existing) {
+          existing.count += 1;
+          existing.total += t.amount || 0;
+          if (validMonth && !existing.months.includes(validMonth)) {
+            existing.months.push(validMonth);
+          }
+        } else {
+          athleteMap.set(key, {
+            name: displayName,
+            months: validMonth ? [validMonth] : [],
+            count: 1,
+            total: t.amount || 0,
+          });
+        }
+      });
+
+      const athleteRows = Array.from(athleteMap.values())
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }))
+        .map((g) => [
+          g.name,
+          g.months.length > 0
+            ? [...g.months].sort((a, b) => a - b).map((m) => monthAbbr[m - 1]).join(', ')
+            : '-',
+          String(g.count),
+          `R$ ${g.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+        ]);
+
+      nextY = ((docPdf as any).lastAutoTable?.finalY || nextY + 20) + 8;
+      if (nextY > 260) {
+        docPdf.addPage();
+        nextY = 18;
+      }
+
+      docPdf.setTextColor(0, 40, 116);
+      docPdf.setFontSize(11);
+      docPdf.setFont('helvetica', 'bold');
+      docPdf.text('MENSALIDADES AGRUPADAS POR ATLETA', 14, nextY);
+
+      autoTable(docPdf, {
+        startY: nextY + 3,
+        head: [['Atleta', 'Meses Referência', 'Qtd.', 'Total Pago']],
+        body: athleteRows,
+        theme: 'grid',
+        headStyles: { fillColor: [0, 40, 116], textColor: [255, 255, 255], fontStyle: 'bold' },
+        styles: { fontSize: 8.5, cellPadding: 2.2 },
+        columnStyles: {
+          0: { fontStyle: 'bold', cellWidth: 52 },
+          2: { halign: 'center', cellWidth: 16 },
+          3: { halign: 'right', fontStyle: 'bold', cellWidth: 34 },
+        },
+      });
+    }
+
+    // Saídas por Categoria
+    nextY = ((docPdf as any).lastAutoTable?.finalY || nextY + 20) + 8;
+    if (nextY > 260) {
+      docPdf.addPage();
+      nextY = 18;
+    }
+
+    docPdf.setTextColor(220, 38, 38);
+    docPdf.setFontSize(11);
+    docPdf.setFont('helvetica', 'bold');
+    docPdf.text('SAÍDAS POR CATEGORIA', 14, nextY);
+
+    autoTable(docPdf, {
+      startY: nextY + 3,
+      head: [['Categoria', 'Qtd.', '% do Total', 'Valor Total']],
+      body: expenseCats.length > 0
+        ? expenseCats.map((c) => [
+            c.name,
+            String(c.count),
+            `${totalExpense > 0 ? ((c.total / totalExpense) * 100).toFixed(1) : '0.0'}%`,
+            `R$ ${c.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+          ])
+        : [['Nenhuma saída registrada', '-', '-', 'R$ 0,00']],
+      theme: 'grid',
+      headStyles: { fillColor: [220, 38, 38], textColor: [255, 255, 255], fontStyle: 'bold' },
+      styles: { fontSize: 9, cellPadding: 2.5 },
+      columnStyles: {
+        1: { halign: 'center', cellWidth: 20 },
+        2: { halign: 'center', cellWidth: 28 },
+        3: { halign: 'right', fontStyle: 'bold', cellWidth: 40 },
+      },
+    });
+
+    docPdf.save(`relatorio-financeiro-baba-das-seis-${fileDateStr}.pdf`);
   };
 
   if (authLoading || loading) {
@@ -581,43 +1004,87 @@ export default function Dashboard() {
                 </span>
               </div>
               
-              <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between border-b border-gray-100 pb-5 mb-5">
+              <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-4 border-b border-gray-100 pb-5 mb-5">
                 <div>
                   <p className="text-sm font-medium text-gray-500">Saldo Atual</p>
                   <h3 className={`text-3xl sm:text-4xl font-black tracking-tight mt-1 ${balance >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
                     <span className="text-lg sm:text-xl font-bold mr-1">R$</span>
                     {balance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                   </h3>
+                  <div className="mt-1.5 flex items-center gap-1.5 text-xs text-gray-400">
+                    <DollarSign className={`h-4 w-4 ${balance >= 0 ? 'text-emerald-500' : 'text-red-500'}`} />
+                    <span>Atualizado em tempo real</span>
+                  </div>
                 </div>
-                <div className="mt-3 sm:mt-0 flex items-center gap-2 text-xs text-gray-400">
-                  <DollarSign className={`h-5 w-5 ${balance >= 0 ? 'text-emerald-500' : 'text-red-500'}`} />
-                  <span>Atualizado em tempo real</span>
-                </div>
+                <button
+                  type="button"
+                  id="btn-baixar-relatorio-financeiro"
+                  onClick={handleDownloadFinancialReport}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#002874] hover:bg-[#001d54] text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-blue-900/15 hover:shadow-lg transition-all cursor-pointer hover:scale-105 active:scale-95 duration-200 shrink-0"
+                  title="Baixar relatório financeiro em PDF"
+                >
+                  <Download className="h-4 w-4 text-[#ffba00]" />
+                  <span>Baixar Relatório</span>
+                </button>
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-4">
-              <div className="bg-[#0069d3]/10 hover:bg-[#0069d3]/15 p-4 rounded-xl border border-[#0069d3]/35 shadow-md transition-all duration-300">
-                <div className="flex items-center gap-2 mb-1.5">
-                  <TrendingUp className="h-4 w-4 text-[#0069d3]" />
-                  <span className="text-xs font-bold text-[#0069d3] uppercase">Entradas</span>
+              <button
+                type="button"
+                id="btn-resumo-entradas"
+                onClick={() => {
+                  setFinancialModalType('income');
+                  setFinancialModalSearch('');
+                  setCollapsedCategories({});
+                  setExpandedAthletes({});
+                }}
+                title="Clique para ver todas as entradas separadas por categoria"
+                className="bg-[#0069d3]/10 hover:bg-[#0069d3]/15 active:scale-[0.98] p-4 rounded-xl border border-[#0069d3]/35 hover:border-[#0069d3]/60 shadow-md transition-all duration-200 text-left cursor-pointer group"
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2">
+                    <TrendingUp className="h-4 w-4 text-[#0069d3]" />
+                    <span className="text-xs font-bold text-[#0069d3] uppercase">Entradas</span>
+                  </div>
+                  <ArrowRight className="h-3.5 w-3.5 text-[#0069d3]/60 group-hover:text-[#0069d3] group-hover:translate-x-0.5 transition-all" />
                 </div>
                 <p className="text-lg sm:text-xl font-black text-gray-800">
                   <span className="text-xs font-bold mr-0.5 text-gray-500">R$</span>
                   {totalIncome.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                 </p>
-              </div>
+                <span className="block text-[10px] font-semibold text-[#0069d3]/80 mt-1">
+                  Ver por categoria
+                </span>
+              </button>
 
-              <div className="bg-red-100 hover:bg-red-200/90 p-4 rounded-xl border border-red-300 shadow-md transition-all duration-300">
-                <div className="flex items-center gap-2 mb-1.5">
-                  <TrendingDown className="h-4 w-4 text-red-600" />
-                  <span className="text-xs font-bold text-red-600 uppercase">Saídas</span>
+              <button
+                type="button"
+                id="btn-resumo-saidas"
+                onClick={() => {
+                  setFinancialModalType('expense');
+                  setFinancialModalSearch('');
+                  setCollapsedCategories({});
+                  setExpandedAthletes({});
+                }}
+                title="Clique para ver todas as saídas separadas por categoria"
+                className="bg-red-100 hover:bg-red-200/90 active:scale-[0.98] p-4 rounded-xl border border-red-300 hover:border-red-400 shadow-md transition-all duration-200 text-left cursor-pointer group"
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2">
+                    <TrendingDown className="h-4 w-4 text-red-600" />
+                    <span className="text-xs font-bold text-red-600 uppercase">Saídas</span>
+                  </div>
+                  <ArrowRight className="h-3.5 w-3.5 text-red-400 group-hover:text-red-600 group-hover:translate-x-0.5 transition-all" />
                 </div>
                 <p className="text-lg sm:text-xl font-black text-gray-800">
                   <span className="text-xs font-bold mr-0.5 text-gray-500">R$</span>
                   {totalExpense.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                 </p>
-              </div>
+                <span className="block text-[10px] font-semibold text-red-600/80 mt-1">
+                  Ver por categoria
+                </span>
+              </button>
             </div>
           </div>
 
@@ -1540,6 +2007,409 @@ export default function Dashboard() {
                 type="button"
                 onClick={() => setAthleteGroupModal(null)}
                 className="px-4 py-1.5 bg-[#002874] hover:bg-[#002874]/90 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Financial Breakdown Modal (Entradas / Saídas por Categoria) */}
+      {financialModalType && (
+        <div
+          onClick={() => setFinancialModalType(null)}
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4 animate-in fade-in duration-200"
+          id="modal-financial-breakdown"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-3xl rounded-3xl shadow-2xl border border-gray-200 overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200"
+          >
+            {/* Modal Header */}
+            <div className={`p-5 sm:p-6 border-b flex items-start sm:items-center justify-between gap-4 ${
+              financialModalType === 'income'
+                ? 'bg-gradient-to-r from-[#002874]/5 via-[#0069d3]/10 to-white border-blue-100'
+                : 'bg-gradient-to-r from-red-50 via-red-50/70 to-white border-red-100'
+            }`}>
+              <div className="flex items-center gap-3">
+                <div className={`p-2.5 rounded-2xl shadow-sm ${
+                  financialModalType === 'income'
+                    ? 'bg-[#0069d3] text-white'
+                    : 'bg-red-600 text-white'
+                }`}>
+                  {financialModalType === 'income' ? (
+                    <TrendingUp className="h-6 w-6" />
+                  ) : (
+                    <TrendingDown className="h-6 w-6" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-lg sm:text-xl font-black text-gray-900">
+                    {financialModalType === 'income' ? 'Entradas por Categoria' : 'Saídas por Categoria'}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-gray-500">
+                    {financialModalType === 'income'
+                      ? 'Detalhamento completo de tudo que entrou, separado por categoria'
+                      : 'Detalhamento completo de tudo que saiu, separado por categoria'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setFinancialModalType(null)}
+                className="text-gray-400 hover:text-gray-700 p-2 rounded-xl hover:bg-gray-200/60 transition-colors cursor-pointer"
+                title="Fechar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Summary Strip & Search */}
+            <div className="p-4 sm:px-6 bg-gray-50/70 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-4">
+                <div>
+                  <span className="block text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                    {financialModalSearch.trim() ? 'Total Filtrado' : (financialModalType === 'income' ? 'Total de Entradas' : 'Total de Saídas')}
+                  </span>
+                  <span className={`text-xl sm:text-2xl font-black tabular-nums ${
+                    financialModalType === 'income' ? 'text-[#002874]' : 'text-red-600'
+                  }`}>
+                    R$ {financialModalData.filteredTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div className="h-8 w-px bg-gray-200" />
+                <div className="text-xs text-gray-500">
+                  <p className="font-bold text-gray-700">
+                    {financialModalData.categories.length} {financialModalData.categories.length === 1 ? 'categoria' : 'categorias'}
+                  </p>
+                  <p>
+                    {financialModalData.filteredCount} {financialModalData.filteredCount === 1 ? 'lançamento' : 'lançamentos'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <input
+                  type="text"
+                  value={financialModalSearch}
+                  onChange={(e) => setFinancialModalSearch(e.target.value)}
+                  placeholder="Filtrar categoria, descrição..."
+                  className="w-full pl-9 pr-8 py-2 bg-white border border-gray-300 rounded-xl text-xs sm:text-sm focus:ring-2 focus:ring-[#0069d3] focus:border-transparent outline-none transition-all"
+                />
+                {financialModalSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setFinancialModalSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-1 cursor-pointer"
+                    title="Limpar busca"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Category Sections */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 custom-scrollbar bg-gray-50/40">
+              {financialModalData.categories.length > 0 ? (
+                financialModalData.categories.map((cat) => {
+                  const isCollapsed = !!collapsedCategories[cat.key];
+                  return (
+                    <div
+                      key={cat.key}
+                      className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden"
+                    >
+                      {/* Category Header */}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedCategories((prev) => ({
+                            ...prev,
+                            [cat.key]: !prev[cat.key],
+                          }))
+                        }
+                        className="w-full p-4 flex flex-col gap-2 hover:bg-gray-50/80 transition-colors text-left cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-3 w-full">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className={`p-1.5 rounded-lg shrink-0 ${
+                              financialModalType === 'income'
+                                ? 'bg-[#0069d3]/10 text-[#0069d3]'
+                                : 'bg-red-100 text-red-600'
+                            }`}>
+                              <Tag className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-black text-gray-900 text-sm sm:text-base truncate">
+                                  {cat.name}
+                                </span>
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">
+                                  {cat.athleteGroups
+                                    ? `${cat.athleteGroups.length} ${cat.athleteGroups.length === 1 ? 'atleta' : 'atletas'} • ${cat.items.length} ${cat.items.length === 1 ? 'lançamento' : 'lançamentos'}`
+                                    : `${cat.items.length} ${cat.items.length === 1 ? 'item' : 'itens'}`}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 shrink-0">
+                            <div className="text-right">
+                              <span className={`block text-sm sm:text-base font-black tabular-nums ${
+                                financialModalType === 'income' ? 'text-[#002874]' : 'text-red-600'
+                              }`}>
+                                R$ {cat.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                              </span>
+                              <span className="block text-[10px] font-bold text-gray-400">
+                                {cat.percentage.toFixed(1)}% do total
+                              </span>
+                            </div>
+                            {isCollapsed ? (
+                              <ChevronRight className="h-4 w-4 text-gray-400" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4 text-gray-400" />
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Share progress bar */}
+                        <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              financialModalType === 'income' ? 'bg-[#0069d3]' : 'bg-red-500'
+                            }`}
+                            style={{ width: `${Math.min(100, Math.max(2, cat.percentage))}%` }}
+                          />
+                        </div>
+                      </button>
+
+                      {/* Category Items List */}
+                      {!isCollapsed && (
+                        <div className="border-t border-gray-100 divide-y divide-gray-100">
+                          {cat.athleteGroups ? (
+                            cat.athleteGroups.map((group) => {
+                              const athleteExpandKey = `${cat.key}:${group.athleteKey}`;
+                              const isAthleteExpanded = !!expandedAthletes[athleteExpandKey];
+
+                              return (
+                                <div key={group.athleteKey} className="bg-white">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedAthletes((prev) => ({
+                                        ...prev,
+                                        [athleteExpandKey]: !prev[athleteExpandKey],
+                                      }))
+                                    }
+                                    className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-blue-50/40 transition-colors text-left cursor-pointer"
+                                  >
+                                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                                      <div className="h-9 w-9 rounded-xl border border-gray-200 overflow-hidden bg-blue-50 text-[#002874] shrink-0 flex items-center justify-center font-black text-xs">
+                                        {group.photoUrl ? (
+                                          <div className="relative h-full w-full">
+                                            <Image
+                                              src={group.photoUrl}
+                                              alt={group.displayName}
+                                              fill
+                                              className="object-cover object-top"
+                                              referrerPolicy="no-referrer"
+                                            />
+                                          </div>
+                                        ) : group.athleteKey === '__sem_atleta__' ? (
+                                          <User className="h-4 w-4 text-gray-400" />
+                                        ) : (
+                                          group.displayName.charAt(0).toUpperCase()
+                                        )}
+                                      </div>
+
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                          <span className="text-sm font-bold text-gray-900 truncate">
+                                            {group.displayName}
+                                          </span>
+                                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">
+                                            {group.items.length} {group.items.length === 1 ? 'mensalidade' : 'mensalidades'}
+                                          </span>
+                                        </div>
+                                        {group.fullName && (
+                                          <p className="text-[11px] text-gray-400 truncate">
+                                            {group.fullName}
+                                          </p>
+                                        )}
+                                        {group.months.length > 0 && (
+                                          <div className="flex flex-wrap gap-1 mt-1.5">
+                                            {group.months.map((m) => (
+                                              <span
+                                                key={m}
+                                                className="text-[10px] font-bold text-[#0069d3] bg-[#0069d3]/10 px-1.5 py-0.5 rounded uppercase"
+                                              >
+                                                {monthAbbr[m - 1]}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-2.5 shrink-0">
+                                      <span className="text-sm font-black tabular-nums text-[#002874]">
+                                        R$ {group.total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                      </span>
+                                      {isAthleteExpanded ? (
+                                        <ChevronDown className="h-4 w-4 text-gray-400" />
+                                      ) : (
+                                        <ChevronRight className="h-4 w-4 text-gray-400" />
+                                      )}
+                                    </div>
+                                  </button>
+
+                                  {isAthleteExpanded && (
+                                    <div className="bg-blue-50/25 border-t border-gray-100 divide-y divide-gray-100/80 pl-6 sm:pl-14 pr-4">
+                                      {group.items.map((t: any) => {
+                                        let formattedDate = '-';
+                                        if (t.date) {
+                                          try {
+                                            formattedDate = format(new Date(t.date + 'T12:00:00'), 'dd/MM/yyyy');
+                                          } catch {
+                                            formattedDate = String(t.date);
+                                          }
+                                        }
+                                        const refMonthIdx = t.referenceMonth ? parseInt(t.referenceMonth, 10) - 1 : -1;
+                                        const refMonthLabel = refMonthIdx >= 0 && refMonthIdx < 12 ? monthAbbr[refMonthIdx] : null;
+
+                                        return (
+                                          <div
+                                            key={t.id}
+                                            className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                                          >
+                                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                              <span className="font-mono font-semibold text-gray-500 bg-white border border-gray-200 px-2 py-0.5 rounded shrink-0">
+                                                {formattedDate}
+                                              </span>
+                                              {refMonthLabel && (
+                                                <span className="text-[10px] font-black text-[#002874] bg-blue-100 px-1.5 py-0.5 rounded uppercase shrink-0">
+                                                  Ref: {refMonthLabel}
+                                                </span>
+                                              )}
+                                              <span className="text-gray-700 font-medium truncate">
+                                                {t.description || cat.name}
+                                              </span>
+                                            </div>
+
+                                            <div className="flex items-center gap-2 shrink-0">
+                                              {t.externalLink && (
+                                                <a
+                                                  href={t.externalLink}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  className="inline-flex items-center justify-center p-1 bg-white text-[#002874] rounded-md hover:bg-blue-100 transition-colors border border-blue-200"
+                                                  title="Ver Comprovante"
+                                                >
+                                                  <FileSearch className="h-3.5 w-3.5" />
+                                                </a>
+                                              )}
+                                              <span className="font-bold tabular-nums text-[#002874]">
+                                                R$ {(t.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                              </span>
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })
+                          ) : (
+                            cat.items.map((t: any) => {
+                              const athlete = t.athleteId ? athletes.find((a) => a.id === t.athleteId) : null;
+                              let formattedDate = '-';
+                              if (t.date) {
+                                try {
+                                  formattedDate = format(new Date(t.date + 'T12:00:00'), 'dd/MM/yyyy');
+                                } catch {
+                                  formattedDate = String(t.date);
+                                }
+                              }
+
+                              return (
+                                <div
+                                  key={t.id}
+                                  className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-gray-50/70 transition-colors"
+                                >
+                                  <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                                    <span className="text-xs font-mono font-semibold text-gray-500 bg-gray-100 px-2 py-1 rounded-md shrink-0">
+                                      {formattedDate}
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-sm font-semibold text-gray-800 break-words">
+                                        {t.description || cat.name}
+                                      </p>
+                                      {(athlete || t.referenceMonth) && (
+                                        <p className="text-[11px] text-[#002874] font-bold uppercase mt-0.5">
+                                          {athlete ? `Atleta: ${athlete.nickname || athlete.name}` : ''}
+                                          {athlete && t.referenceMonth ? ' • ' : ''}
+                                          {t.referenceMonth && monthAbbr[parseInt(t.referenceMonth, 10) - 1]
+                                            ? `Ref: ${monthAbbr[parseInt(t.referenceMonth, 10) - 1]}`
+                                            : ''}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2.5 shrink-0">
+                                    {t.externalLink && (
+                                      <a
+                                        href={t.externalLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center justify-center p-1.5 bg-blue-50 text-[#002874] rounded-lg hover:bg-blue-100 transition-colors border border-blue-100"
+                                        title="Ver Comprovante"
+                                      >
+                                        <FileSearch className="h-3.5 w-3.5" />
+                                      </a>
+                                    )}
+                                    <span className={`text-sm font-black tabular-nums ${
+                                      financialModalType === 'income' ? 'text-[#002874]' : 'text-red-600'
+                                    }`}>
+                                      R$ {(t.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center text-gray-400">
+                  <DollarSign className="h-8 w-8 mx-auto mb-2 opacity-30" />
+                  <p className="text-sm font-medium">
+                    {financialModalSearch.trim()
+                      ? 'Nenhum lançamento encontrado para este filtro.'
+                      : financialModalType === 'income'
+                        ? 'Nenhuma entrada registrada até o momento.'
+                        : 'Nenhuma saída registrada até o momento.'}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 sm:px-6 bg-gray-50 border-t border-gray-200 flex items-center justify-between">
+              <span className="text-xs text-gray-400 font-medium">
+                Toque em uma categoria para recolher ou expandir os itens
+              </span>
+              <button
+                type="button"
+                onClick={() => setFinancialModalType(null)}
+                className="px-5 py-2 bg-[#002874] hover:bg-[#002874]/90 text-white rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer shadow-xs active:scale-95"
               >
                 Fechar
               </button>
